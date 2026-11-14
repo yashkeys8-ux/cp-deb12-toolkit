@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# cpkit - Debian 12 practice-image hardening toolkit (launcher)
+#
+# Run INSIDE an authorized practice VM only:
+#     sudo bash cpkit            interactive menu
+#     sudo bash cpkit help       command list
+#
+# Audit, report, verify, forensics and score never change system configuration.
+# apply, users and rollback change the system and refuse to run unless the
+# platform, permissions, configuration and typed authorization all check out.
+
+# ---- platform guard: plain syntax, runs before anything else is loaded ------
+if [ "$(uname -s 2>/dev/null)" != "Linux" ]; then
+  echo "cpkit: refusing to run on '$(uname -s 2>/dev/null || echo unknown)'." >&2
+  echo "This toolkit only runs inside a Linux (Debian 12) practice VM. Nothing was done." >&2
+  exit 64
+fi
+if [ -z "${BASH_VERSION:-}" ]; then
+  echo "cpkit: run with bash:  sudo bash cpkit" >&2
+  exit 64
+fi
+case "${BASH_VERSINFO[0]}" in
+  ''|[0-4]) echo "cpkit: bash 5 or later is required (found $BASH_VERSION)." >&2; exit 64 ;;
+esac
+
+set -u
+CPKIT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
+CPKIT_ARGS="$*"
+
+for _f in guard core ui findings backup policy edit fixers readme; do
+  # shellcheck disable=SC1090
+  . "$CPKIT_ROOT/lib/$_f.sh" || { echo "cpkit: cannot load lib/$_f.sh" >&2; exit 1; }
+done
+for _f in audit review apply verify rollback score; do
+  # shellcheck disable=SC1090
+  . "$CPKIT_ROOT/modes/$_f.sh" || { echo "cpkit: cannot load modes/$_f.sh" >&2; exit 1; }
+done
+unset _f
+guard_linux
+
+usage() {
+  cat <<'EOF'
+cpkit - Debian 12 practice-image hardening toolkit
+
+  sudo bash cpkit                      interactive menu
+  sudo bash cpkit readme <file>        import a README into a draft configuration
+  sudo bash cpkit config [show|edit|confirm]
+  sudo bash cpkit audit [module...]    read-only scan (users pam ssh persistence network
+                                       packages docker database web system)
+  sudo bash cpkit report               show the last audit report
+  sudo bash cpkit review               approve or skip each fixable finding
+  sudo bash cpkit apply [--measured]   apply approved fixes (asks for typed authorization)
+  sudo bash cpkit verify               re-check every applied fix independently
+  sudo bash cpkit users                interactive account auditor
+  sudo bash cpkit forensics [topic]    read-only investigation helpers
+  sudo bash cpkit score [add|report|events|export F|import F]
+  sudo bash cpkit rollback [--run ID | --finding ID | --all]
+  sudo bash cpkit status
+
+Read-only modes: audit report review verify forensics score status.
+System-changing modes: apply users rollback (Debian 12, root, confirmed config, typed phrase).
+Set CPKIT_FAST=1 to skip the slow whole-filesystem scans during audit.
+EOF
+}
+
+menu() {
+  local c
+  while :; do
+    ui_title "cpkit $CPKIT_VERSION  -  $(hostname)  -  $(os_field PRETTY_NAME)"
+    cat <<'EOF'
+   1) Import README            (draft configuration)
+   2) Show / edit / confirm configuration
+   3) Audit                    (read-only)
+   4) Read last report
+   5) Review findings          (approve / skip)
+   6) Apply approved fixes     (changes the system)
+   7) Verify applied fixes
+   8) User auditor             (interactive)
+   9) Forensics helpers        (read-only)
+  10) Score tracker
+  11) Rollback
+  12) Status
+   q) Quit
+EOF
+    ask_line "Choice:" || return 0
+    c=$REPLY_LINE
+    case "$c" in
+      1) ask_line "Path to the README file:" && ( mode_readme "$REPLY_LINE" ) ;;
+      2) ask_key "[s]how [e]dit [c]onfirm:" "sec" && case "$REPLY_KEY" in
+           s) ( mode_config show ) ;; e) ( mode_config edit ) ;; c) ( mode_config confirm ) ;; esac ;;
+      3) ( mode_audit ) ;;
+      4) ( mode_report ) ;;
+      5) ( mode_review ) ;;
+      6) if ask_yn "Record the score after each fix (measured mode)?" n; then ( mode_apply --measured ); else ( mode_apply ); fi ;;
+      7) ( mode_verify ) ;;
+      8) ( mode_users ) ;;
+      9) ( mode_forensics ) ;;
+      10) ask_key "[a]dd score  [r]eport  [e]vents:" "are" && case "$REPLY_KEY" in
+            a) ( mode_score add ) ;; r) ( mode_score report ) ;; e) ( mode_score events ) ;; esac ;;
+      11) ( mode_rollback ) ;;
+      12) ( mode_status ) ;;
+      q|Q) return 0 ;;
+      *) echo "  unknown choice" ;;
+    esac
+    pause
+  done
+}
+
+# modes defined in modules (users, forensics) need the modules loaded
+mode_users() {
+  state_init || return 1
+  cfg_load
+  modules_load || return 1
+  users_interactive "$@"
+}
+mode_forensics() {
+  state_init || return 1
+  cfg_load
+  modules_load || return 1
+  forensics_main "$@"
+}
+
+cmd=${1:-menu}
+if [ "$#" -gt 0 ]; then shift; fi
+case "$cmd" in
+  menu) require_root || exit 1; menu ;;
+  readme) mode_readme "$@" ;;
+  config) mode_config "$@" ;;
+  audit) mode_audit "$@" ;;
+  report) mode_report ;;
+  review) mode_review ;;
+  apply) mode_apply "$@" ;;
+  verify) mode_verify ;;
+  users) mode_users "$@" ;;
+  forensics) mode_forensics "$@" ;;
+  score) mode_score "$@" ;;
+  rollback) mode_rollback "$@" ;;
+  status) mode_status ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 1 ;;
+esac
